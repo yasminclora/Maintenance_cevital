@@ -1,63 +1,13 @@
 import streamlit as st
 import sqlite3
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, date
+import time
+import re
 
-# --- CONFIGURATION DU STYLE BLEU CLAIR ---
-def apply_custom_style():
-    st.markdown("""
-        <style>
-        /* Fond global avec image Cevital et overlay bleu très clair */
-        .stApp {
-            background: linear-gradient(rgba(227, 242, 253, 0.92), rgba(227, 242, 253, 0.92)), 
-                        url("https://www.cevital.com/wp-content/uploads/2018/03/Slider_Cevital_01.jpg");
-            background-size: cover;
-            background-attachment: fixed;
-        }
-        
-        /* Sidebar en bleu clair */
-        [data-testid="stSidebar"] {
-            background-color: #f0f7ff !important;
-            border-right: 1px solid #bbdefb;
-        }
-
-        /* Style des cartes (formulaires) */
-        .stForm {
-            background-color: white !important;
-            padding: 25px !important;
-            border-radius: 15px !important;
-            border: 1px solid #bbdefb !important;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.05) !important;
-        }
-
-        /* Boutons en bleu ciel */
-        div.stButton > button {
-            background-color: #2196f3 !important;
-            color: white !important;
-            border-radius: 8px !important;
-            border: none !important;
-            transition: 0.3s;
-        }
-        div.stButton > button:hover {
-            background-color: #1976d2 !important;
-            box-shadow: 0 4px 8px rgba(33, 150, 243, 0.3);
-        }
-
-        /* Style de l'en-tête Profil */
-        .profile-container {
-            display: flex;
-            align-items: center;
-            justify-content: flex-end;
-            padding: 5px 15px;
-            background: white;
-            border-radius: 30px;
-            border: 1px solid #bbdefb;
-        }
-        </style>
-    """, unsafe_allow_html=True)
-
+# --- 1. CONNEXION ET UTILITAIRES ---
 def get_connection():
-    return sqlite3.connect('maintenance_cevital.db')
+    return sqlite3.connect('maintenance_cevital.db', check_same_thread=False)
 
 def generer_credentials(date_n, date_e):
     annee_e = str(date_e.year)
@@ -71,127 +21,168 @@ def generer_credentials(date_n, date_e):
     mdp = f"{annee_e}{annee_n}"
     return identifiant, mdp
 
+@st.cache_data(ttl=60)
+def load_users_data():
+    conn = get_connection()
+    df = pd.read_sql_query("SELECT * FROM utilisateur", conn)
+    conn.close()
+    return df
+
+# --- 2. LOGIQUE DE VALIDATION ---
+def valider_donnees(email, tel, date_embauche):
+    if not email.lower().endswith("@gmail.com"):
+        st.error("❌ L'adresse email doit être un compte '@gmail.com'")
+        return False
+    pattern_tel = r"^(05|06|07)\d{8}$"
+    if not re.match(pattern_tel, tel):
+        st.error("❌ Téléphone invalide (05/06/07 + 8 chiffres).")
+        return False
+    if isinstance(date_embauche, str):
+        date_embauche = datetime.strptime(date_embauche, '%Y-%m-%d').date()
+    if date_embauche > date.today():
+        st.error("❌ La date d'embauche ne peut pas être dans le futur.")
+        return False
+    return True
+
+# --- 4. INTERFACE PRINCIPALE ---
 def render_gestion_utilisateurs():
-    apply_custom_style()
+    df_users = load_users_data()
 
-    # --- HEADER AVEC PROFIL À DROITE ---
-    col_titre, col_vide, col_profil = st.columns([2, 1, 1])
-    
-    with col_titre:
-        st.title("👥 Gestion RH")
-    
-    with col_profil:
-        # On récupère les infos de la session (définies lors du login)
-        nom = st.session_state.get('user_nom', 'Admin')
-        prenom = st.session_state.get('user_prenom', 'Cevital')
-        role_label = st.session_state.get('user_role', 'Admin')
+    with st.sidebar:
+        st.divider()
+        menu = st.radio("MENU GESTION", ["📊 Tableau de Bord", "📋 Liste des Employés", "➕ Nouveau Compte", "🔧 Modifier un Profil", "🗑️ Supprimer un Compte"], key="admin_menu")
+
+    st.markdown("<h1 style='color: #0d47a1;'>👥 Administration RH</h1>", unsafe_allow_html=True)
+
+    # --- DASHBOARD ---
+    if menu == "📊 Tableau de Bord":
+        st.subheader("📈 Statistiques de l'Effectif")
+        roles = ["Methodiste", "Technicien", "Chef Equipe", "Chef Maintenance", "Mécanicien"]
+        cols = st.columns(len(roles))
+        for i, r in enumerate(roles):
+            count = len(df_users[df_users['role'] == r])
+            cols[i].metric(r, count)
+
+    # --- LISTE ---
+    elif menu == "📋 Liste des Employés":
+        st.subheader("📋 Annuaire Interne")
+        display_df = df_users[['nom', 'prenom', 'identifiant', 'role', 'email', 'telephone']]
+        st.dataframe(display_df, use_container_width=True, hide_index=True)
         
-        with st.popover(f"👤 {prenom}"):
-            st.markdown(f"**{prenom} {nom}**")
-            st.info(f"Rôle : {role_label}")
-            if st.button("🚪 Déconnexion", use_container_width=True):
-                st.session_state.logged_in = False
-                st.rerun()
+        # --- AJOUT BOUTON CSV ---
+        csv = display_df.to_csv(index=False).encode('utf-8')
+        st.download_button(
+            label="📥 Télécharger la liste en CSV",
+            data=csv,
+            file_name=f"employes_cevital_{date.today()}.csv",
+            mime="text/csv",
+        )
 
-    # --- MENU LATÉRAL ---
-    st.sidebar.image("https://www.cevital.com/wp-content/uploads/2017/09/logo-cevital.png", width=150)
-    st.sidebar.markdown("---")
-    menu = st.sidebar.radio(
-        "Navigation Administrative",
-        ["📋 Liste des Employés", "➕ Nouveau Compte", "🔧 Modifier / Supprimer"],
-        index=0
-    )
-
-    # --- LOGIQUE DE NAVIGATION ---
-    
-    if menu == "📋 Liste des Employés":
-        st.subheader("📋 Annuaire du personnel")
-        conn = get_connection()
-        df = pd.read_sql_query("SELECT id_user, nom, prenom, identifiant, role, email, telephone FROM utilisateur", conn)
-        conn.close()
-        
-        if not df.empty:
-            st.dataframe(df, use_container_width=True, hide_index=True)
-            st.download_button("📥 Télécharger CSV", df.to_csv(index=False), "export_utilisateurs.csv")
-        else:
-            st.info("Aucun utilisateur trouvé dans la base de données.")
-
+    # --- NOUVEAU COMPTE ---
     elif menu == "➕ Nouveau Compte":
-        st.subheader("➕ Création de compte")
-        with st.form("form_add"):
+        st.subheader("➕ Ajouter un collaborateur")
+        with st.form("form_add", clear_on_submit=True):
             c1, c2 = st.columns(2)
-            with c1:
-                nom_in = st.text_input("Nom")
-                prenom_in = st.text_input("Prénom")
-                email_in = st.text_input("Email")
-            with c2:
-                tel_in = st.text_input("Téléphone")
-                role_in = st.selectbox("Rôle", ["Methodiste", "Chef Maintenance", "Chef Equipe", "Technicien", "Admin"])
+            n_nom = c1.text_input("Nom")
+            n_prenom = c1.text_input("Prénom")
+            n_email = c1.text_input("Email (@gmail.com)")
+            n_tel = c2.text_input("Téléphone")
+            n_role = c2.selectbox("Rôle", ["Methodiste", "Chef Maintenance", "Chef Equipe", "Technicien", "Mécanicien"])
             
-            c3, c4 = st.columns(2)
-            dn_in = c3.date_input("Date Naissance", value=datetime(1995, 1, 1))
-            de_in = c4.date_input("Date Embauche")
+            # --- CORRECTION DES PLAGES DE DATES ---
+            n_dn = c2.date_input(
+                "Date de Naissance", 
+                value=date(1995, 1, 1),
+                min_value=date(1965, 1, 1), # Minimum 1965
+                max_value=date(2007, 12, 31) # Maximum 2007 (18-19 ans min)
+            )
+            n_de = st.date_input(
+                "Date d'Embauche", 
+                value=date.today(),
+                min_value=date(1998, 1, 1), # Depuis 1998
+                max_value=date.today()      # Jusqu'à aujourd'hui
+            )
 
-            if st.form_submit_button("💾 Valider l'inscription"):
-                if nom_in and prenom_in and email_in:
-                    identifiant, mdp = generer_credentials(dn_in, de_in)
-                    try:
+            if st.form_submit_button("💾 Créer le compte"):
+                if n_nom and n_prenom and n_email and n_tel:
+                    if valider_donnees(n_email, n_tel, n_de):
+                        identifiant, mdp = generer_credentials(n_dn, n_de)
+                        try:
+                            conn = get_connection()
+                            conn.execute('''INSERT INTO utilisateur (nom, prenom, date_naissance, date_embauche, email, telephone, identifiant, mot_de_passe, role)
+                                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''', 
+                                              (n_nom.upper(), n_prenom, str(n_dn), str(n_de), n_email, n_tel, identifiant, mdp, n_role))
+                            conn.commit()
+                            conn.close()
+                            st.cache_data.clear()
+                            st.success(f"✅ Compte créé ! ID: **{identifiant}** | MDP: **{mdp}**")
+                            time.sleep(1)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erreur DB : {e}")
+                else:
+                    st.warning("⚠️ Veuillez remplir tous les champs.")
+
+    # --- MODIFIER ---
+    elif menu == "🔧 Modifier un Profil":
+        st.subheader("🔧 Mise à jour des informations")
+        search = st.text_input("🔍 Rechercher par Nom ou ID")
+        mask = df_users['nom'].str.contains(search, case=False, na=False) | df_users['identifiant'].str.contains(search, case=False, na=False)
+        filtered = df_users[mask]
+
+        if not filtered.empty:
+            choice = st.selectbox("Choisir l'employé", [f"{r['identifiant']} - {r['nom']}" for _, r in filtered.iterrows()])
+            id_sel = choice.split(" - ")[0]
+            data = df_users[df_users['identifiant'] == id_sel].iloc[0]
+
+            with st.form("form_edit"):
+                ca, cb = st.columns(2)
+                e_nom = ca.text_input("Nom", value=data['nom'])
+                e_prenom = ca.text_input("Prénom", value=data['prenom'])
+                e_email = ca.text_input("Email", value=data['email'])
+                e_tel = cb.text_input("Téléphone", value=data['telephone'])
+                e_role = cb.selectbox("Rôle", ["Methodiste", "Chef Maintenance", "Chef Equipe", "Technicien", "Admin"], 
+                                     index=["Methodiste", "Chef Maintenance", "Chef Equipe", "Technicien", "Admin"].index(data['role']))
+                
+                current_de = data['date_embauche']
+                if isinstance(current_de, str): current_de = datetime.strptime(current_de, '%Y-%m-%d').date()
+                
+                # Mise à jour des plages ici aussi
+                e_de = st.date_input("Date d'Embauche", value=current_de, min_value=date(1998, 1, 1), max_value=date.today())
+
+                if st.form_submit_button("💾 Enregistrer"):
+                    if valider_donnees(e_email, e_tel, e_de):
                         conn = get_connection()
-                        conn.execute('''INSERT INTO utilisateur (nom, prenom, date_naissance, date_embauche, email, telephone, identifiant, mot_de_passe, role)
-                                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''', 
-                                          (nom_in, prenom_in, dn_in, de_in, email_in, tel_in, identifiant, mdp, role_in))
+                        conn.execute("UPDATE utilisateur SET nom=?, prenom=?, email=?, telephone=?, role=?, date_embauche=? WHERE identifiant=?",
+                                     (e_nom.upper(), e_prenom, e_email, e_tel, e_role, str(e_de), id_sel))
                         conn.commit()
                         conn.close()
-                        st.success(f"Compte créé ! ID : {identifiant}")
-                        st.balloons()
-                    except Exception as e:
-                        st.error(f"Erreur : {e}")
-                else:
-                    st.warning("Veuillez remplir les champs obligatoires (Nom, Prénom, Email).")
+                        st.cache_data.clear()
+                        st.success("✅ Profil mis à jour !")
+                        time.sleep(0.5)
+                        st.rerun()
 
-    elif menu == "🔧 Modifier / Supprimer":
-        st.subheader("🔧 Gestion des comptes existants")
-        conn = get_connection()
-        users_df = pd.read_sql_query("SELECT * FROM utilisateur", conn)
-        conn.close()
-
-        if not users_df.empty:
-            options = [f"{r['identifiant']} - {r['nom']} {r['prenom']}" for _, r in users_df.iterrows()]
-            choix = st.selectbox("Sélectionner un employé", options)
-            id_sel = choix.split(" - ")[0]
-            data = users_df[users_df['identifiant'] == id_sel].iloc[0]
-
-            # Formulaire de Modification
-            with st.form("form_update"):
-                st.write(f"📝 Modification de : **{id_sel}**")
-                col_a, col_b = st.columns(2)
-                
-                n_nom = col_a.text_input("Nom", value=data['nom'])
-                n_prenom = col_a.text_input("Prénom", value=data['prenom'])
-                n_email = col_a.text_input("Email", value=data['email'])
-                
-                n_tel = col_b.text_input("Téléphone", value=data['telephone'] or "")
-                n_role = col_b.selectbox("Rôle", ["Methodiste", "Chef Maintenance", "Chef Equipe", "Technicien", "Admin"],
-                                         index=["Methodiste", "Chef Maintenance", "Chef Equipe", "Technicien", "Admin"].index(data['role']))
-                n_mdp = col_b.text_input("Mot de passe", value=data['mot_de_passe'])
-
-                if st.form_submit_button("✅ Mettre à jour"):
+    # --- SUPPRIMER ---
+    elif menu == "🗑️ Supprimer un Compte":
+        st.subheader("🗑️ Révoquer l'accès d'un employé")
+        current_user_id = st.session_state.get('user_id', '')
+        df_del = df_users[df_users['identifiant'] != current_user_id].copy()
+        
+        if df_del.empty:
+            st.info("Aucun autre utilisateur à supprimer.")
+        else:
+            df_del["Supprimer"] = False
+            edited_df = st.data_editor(df_del[["Supprimer", "identifiant", "nom", "prenom", "role"]], use_container_width=True, hide_index=True)
+            
+            to_delete = edited_df[edited_df["Supprimer"] == True]
+            if not to_delete.empty:
+                if st.button("🔥 Confirmer la suppression", type="primary"):
                     conn = get_connection()
-                    conn.execute("UPDATE utilisateur SET nom=?, prenom=?, email=?, telephone=?, role=?, mot_de_passe=? WHERE identifiant=?",
-                                 (n_nom, n_prenom, n_email, n_tel, n_role, n_mdp, id_sel))
+                    for ident in to_delete["identifiant"]:
+                        conn.execute("DELETE FROM utilisateur WHERE identifiant=?", (ident,))
                     conn.commit()
                     conn.close()
-                    st.success("Données actualisées !")
-                    st.rerun()
-
-            # Zone de Suppression
-            st.markdown("---")
-            with st.expander("🚨 Zone Critique : Supprimer ce compte"):
-                st.error(f"Attention, la suppression de {id_sel} est irréversible.")
-                if st.button(f"🗑️ Confirmer la suppression de {data['nom']}"):
-                    conn = get_connection()
-                    conn.execute("DELETE FROM utilisateur WHERE identifiant=?", (id_sel,))
-                    conn.commit()
-                    conn.close()
-                    st.toast("Utilisateur retiré de la base.")
+                    st.cache_data.clear()
+                    st.success("✅ Suppression effectuée.")
+                    time.sleep(0.5)
                     st.rerun()

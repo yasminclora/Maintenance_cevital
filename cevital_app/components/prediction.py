@@ -103,6 +103,7 @@ def show_monitoring(df):
         st.plotly_chart(fig, use_container_width=True)
     else:
         st.warning("Aucune donnée sur cette période.")
+        
 
 # --- SOUS-MODULE B : ANALYSE GLOBALE ---
 def show_analysis(df):
